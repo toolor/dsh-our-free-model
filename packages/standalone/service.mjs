@@ -433,13 +433,26 @@ export async function startStandalone({
       if (region.length > 0) membership[ROUTE_REGION] = [...new Set(region.map(entry => entry.id))]
       return { ...base, catalog, visibility, membership, routableRows }
     }
+    // 渠道模型（workbuddy/qoder/buddy 等）在 /v1/models 只带 reasoning:{efforts,openai_efforts}，
+    // 而核心模型带 x_ofm_efforts——部分客户端（如 Cherry Studio）按 x_ofm_efforts 判断「是否支持思考」，
+    // 渠道模型缺它就被显示成「不支持思考」（如 hy4flash）。这里从 reasoning 派生 x_ofm_efforts，对齐两套 schema。
+    const withOfmEfforts = row => {
+      if (!row || Array.isArray(row.x_ofm_efforts)) return row
+      const reasoning = row.reasoning
+      if (!reasoning || !Array.isArray(reasoning.efforts)) return row
+      const efforts = Array.isArray(reasoning.openai_efforts) && reasoning.openai_efforts.length > 0
+        ? reasoning.openai_efforts
+        : reasoning.efforts.map(e => typeof e === 'string' ? e : (e && e.id)).filter(Boolean)
+      if (efforts.length === 0) return row
+      return { ...row, x_ofm_efforts: efforts, ...(reasoning.default ? { x_ofm_effort_default: reasoning.default } : {}) }
+    }
     const publicRows = () => {
       const snapshot = completeState()
       const coreRoutable = core.catalog.filter(row => snapshot.routableRows.has(row))
       const coreMembership = { [ROUTE_MAIN]: [...new Set(coreRoutable.map(row => row.id))] }
       return [
         ...publicCoreModelRows({ ...snapshot, catalog: coreRoutable, membership: coreMembership }),
-        ...channelRows().filter(row => snapshot.routableRows.has(row)),
+        ...channelRows().filter(row => snapshot.routableRows.has(row)).map(row => withOfmEfforts(row)),
       ]
     }
     runtime = {
