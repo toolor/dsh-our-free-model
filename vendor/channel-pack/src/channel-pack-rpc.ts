@@ -2503,9 +2503,16 @@ function registerChannelPackEndpoints(
               try {
                 const growthResolved = await ctx.credentials.resolve(credentialRef(account.credentialRef))
                 if (!growthResolved) continue
-                const growthCredential = JSON.parse(growthResolved.value) as BuddyCredential
+                let growthCredential = JSON.parse(growthResolved.value) as BuddyCredential
+                // 成长端点不经适配器的 401 自动刷新路径：access_token 过期时直调必 403。
+                // 每日自动签到这里主动续期一次（同 refresh RPC 的行为），让签到+成长自愈凭据。
+                try {
+                  await buddy.refreshAccountCredential(account.credentialRef, pool, account.id)
+                  const refreshed = await ctx.credentials.resolve(credentialRef(account.credentialRef))
+                  if (refreshed) growthCredential = JSON.parse(refreshed.value) as BuddyCredential
+                } catch { /* 续期失败沿用旧凭据，由成长模块按 403 如实上报 */ }
                 const growth = await runBuddyGrowth(growthCredential, buddyClaimProduct)
-                ctx.logger?.info?.('[channel-pack] buddy growth ' + account.nickname + ': ' + growth.messages.join('; ') + ' (积分+' + growth.totalCredit + ')')
+                ctx.logger?.warn?.('[channel-pack] buddy growth ' + account.nickname + ': ' + growth.messages.join('; ') + ' (积分+' + growth.totalCredit + ')')
               } catch (error) {
                 ctx.logger?.warn?.('[channel-pack] buddy growth ' + account.id + ' 失败: ' + String(error))
               }
@@ -4063,7 +4070,12 @@ function registerChannelPackEndpoints(
           try {
             const resolved = await ctx.credentials.resolve(credentialRef(account.credentialRef))
             if (!resolved) { results.push({ accountId: account.id, nickname: account.nickname, totalCredit: 0, messages: ['凭据未配置'] }); continue }
-            const credential = JSON.parse(resolved.value) as BuddyCredential
+            let credential = JSON.parse(resolved.value) as BuddyCredential
+            try {
+              await buddy.refreshAccountCredential(account.credentialRef, pool, account.id)
+              const refreshed = await ctx.credentials.resolve(credentialRef(account.credentialRef))
+              if (refreshed) credential = JSON.parse(refreshed.value) as BuddyCredential
+            } catch { /* 续期失败沿用旧凭据 */ }
             const growth = await runBuddyGrowth(credential, product)
             totalCredit += growth.totalCredit
             results.push({ accountId: account.id, nickname: account.nickname, totalCredit: growth.totalCredit, messages: growth.messages, travel: growth.travel.action, box: growth.box.action })
