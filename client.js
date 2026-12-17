@@ -8932,6 +8932,9 @@ html[data-ofm-quality="low"] .ofm_root::before{content:none!important}
       minimax: { claim: true, status: true },
       zcode: { claim: true, unit: 'tokens' },
       gemini: { unit: 'quota', quota: true },
+      // 本 fork 保留的腾讯 CodeBuddy 系渠道：签到领取 + 余额（credits）
+      buddy: { claim: true, status: true },
+      workbuddy: { claim: true, status: true },
     }
 
     /**
