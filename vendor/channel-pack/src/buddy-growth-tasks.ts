@@ -456,6 +456,14 @@ function actualCreditOf(row: Record<string, unknown>): number {
   return numOf(row, 'actual_credit', 'credited_credit', 'granted_credit')
 }
 
+/** 任务是否在 48 小时内到期（ISO 串；解析失败一律当作「不是即将到期」）。 */
+function isExpiringSoon(validEnd: string): boolean {
+  const parsed = Date.parse(validEnd)
+  if (!Number.isFinite(parsed)) return false
+  const delta = parsed - Date.now()
+  return delta > 0 && delta < 48 * 60 * 60 * 1000
+}
+
 /**
  * 跑一轮成长任务：accept → claim → **回读确认**。
  *
@@ -540,13 +548,16 @@ export async function runBuddyGrowthTasks(
     if (!claimed.ok) {
       const lower = claimed.message.toLowerCase()
       if (lower.includes('not completed')) {
+        // 服务端拦住了「行为未完成就领」。把任务描述带上，
+        // 让用户知道**要做什么**，而不是只看到一句干巴巴的「未完成」。
+        const hint = task.description.length > 0 ? task.description : task.title
         outcomes.push({
           taskCode: task.taskCode,
           title: task.title,
           status: 'not_completed',
           credit: 0,
           energy: 0,
-          message: '服务端判定任务未完成',
+          message: `服务端判定任务未完成，需要先完成：${hint}`,
         })
       } else if (lower.includes('already')) {
         outcomes.push({
@@ -643,6 +654,13 @@ export async function runBuddyGrowthTasks(
   }
   if (!hasBuddy) {
     messages.push('该账号尚无 Buddy 实例，部分任务需先在客户端领养 Buddy')
+  }
+  // 即将到期的任务单独提醒（用户得知道有截止时间）。
+  const expiring = before.filter((task) => task.validEnd.length > 0 && isExpiringSoon(task.validEnd))
+  if (expiring.length > 0) {
+    messages.push(
+      `${expiring.length} 项任务即将到期：${expiring.map((task) => `${task.title}（${task.validEnd.slice(0, 10)}）`).join('、')}`,
+    )
   }
 
   return {

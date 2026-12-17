@@ -41,6 +41,7 @@ function taskRow(code, status, options = {}) {
     progress: options.progress ?? null,
     reward_credit: options.rewardCredit ?? 50,
     locked: options.locked ?? false,
+    ...(options.validEnd !== undefined ? { valid_end: options.validEnd } : {}),
     ...(options.actualCredit !== undefined ? { actual_credit: options.actualCredit } : {}),
   }
 }
@@ -257,6 +258,30 @@ function json(body, status = 200) {
   assert.equal(result.outcomes.length, 0, 'locked 任务不应处理')
   const accepts = fetcher.calls.filter((call) => call.method === 'POST' && String(call.url).includes('/tasks/accept'))
   assert.equal(accepts.length, 0, 'locked 任务不应 accept')
+}
+
+// ── 11. 即将到期的任务会被提醒 ──
+{
+  const soon = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+  const before = [taskRow('e1', 'not_accepted', { validEnd: soon })]
+  const after = before
+  const fetcher = makeFetcher({ before, after })
+  const result = await runBuddyGrowthTasks(CREDENTIAL, PRODUCT, {}, fetcher)
+  assert.ok(
+    result.messages.some((message) => message.includes('即将到期')),
+    '应提醒任务即将到期',
+  )
+}
+
+// ── 12. 未完成任务要带上任务描述（用户要知道做什么）──
+{
+  const before = [taskRow('n1', 'accepted', { progress: { current: 0, target: 1 }, desc: '新建 1 个任务并发起对话' })]
+  const after = before
+  const fetcher = makeFetcher({ before, after })
+  const result = await runBuddyGrowthTasks(CREDENTIAL, PRODUCT, {}, fetcher)
+  assert.equal(result.outcomes[0].status, 'not_completed')
+  assert.ok(result.outcomes[0].message.includes('新建 1 个任务并发起对话'), '应带上任务描述')
+  assert.ok(result.outcomes[0].message.includes('0/1'), '应带上进度')
 }
 
 console.log('buddy growth tasks: 全部断言通过 ✅')
