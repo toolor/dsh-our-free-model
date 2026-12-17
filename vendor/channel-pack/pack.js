@@ -32315,7 +32315,7 @@ function wait(ms, signal) {
 }
 function withQueueAccountRotation(provider, options, create, timing = {}) {
   const now = timing.now ?? Date.now;
-  const sleep7 = timing.sleep ?? wait;
+  const sleep8 = timing.sleep ?? wait;
   const active2 = () => {
     const request2 = requests.getStore();
     return request2?.owner === options ? request2 : void 0;
@@ -32466,7 +32466,7 @@ function withQueueAccountRotation(provider, options, create, timing = {}) {
           options.onQueueWait?.({ provider, model, attempt: attempts, retryAfterMs: waitMs, queueInfo: error.queueInfo });
         } catch {
         }
-        await sleep7(waitMs, signal);
+        await sleep8(waitMs, signal);
       } finally {
         await requests.run(request2, () => iterator.return?.());
       }
@@ -61484,6 +61484,384 @@ async function runBuddyGrowth(credential, product, fetcher = fetch) {
   };
 }
 
+// vendor/channel-pack/src/buddy-growth-tasks.ts
+var GROWTH_TASKS_PATH = "/v2/activity/growth/tasks";
+var GROWTH_ACCEPT_PATH = "/v2/activity/growth/tasks/accept";
+var GROWTH_CLAIM_PATH = "/activity/growth/tasks";
+var GROWTH_BUDDY_VISIBLE_PATH = "/v2/activity/growth/buddy/visible";
+var TASKS_MAX_RETRY = 3;
+var WRITE_GAP_MS = 1200;
+var sleep7 = (ms) => new Promise((resolve2) => setTimeout(resolve2, ms));
+function tasksHeaders(credential, product) {
+  const headers = new Headers();
+  headers.set("Authorization", `Bearer ${credential.access_token}`);
+  headers.set("Accept", "application/json");
+  headers.set("Content-Type", "application/json");
+  headers.set(HTTP_HEADER_DOMAIN, product.apiDomain || credential.domain || "");
+  headers.set(HTTP_HEADER_PRODUCT, BUDDY_DEPLOYMENT_TYPE);
+  headers.set(HTTP_HEADER_PRODUCT_CODE, product.productCode);
+  if (credential.user_id !== void 0 && credential.user_id.length > 0) {
+    headers.set("X-User-Id", credential.user_id);
+  }
+  if (credential.enterprise_id !== void 0 && credential.enterprise_id.length > 0) {
+    headers.set("X-Enterprise-Id", credential.enterprise_id);
+    headers.set("X-Tenant-Id", credential.enterprise_id);
+  }
+  headers.set("User-Agent", product.userAgent);
+  return headers;
+}
+async function tasksRequest(method, path2, credential, product, fetcher, body) {
+  let last = { ok: false, status: 0, body: {}, message: "\u8BF7\u6C42\u672A\u6267\u884C" };
+  for (let attempt = 1; attempt <= TASKS_MAX_RETRY; attempt++) {
+    try {
+      const response = await fetcher(`${product.endpoint}${path2}`, {
+        method,
+        headers: tasksHeaders(credential, product),
+        ...method === "POST" ? { body: JSON.stringify(body ?? {}) } : {},
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      });
+      const text = await response.text();
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        return {
+          ok: false,
+          status: response.status,
+          body: {},
+          message: `\u975E JSON \u54CD\u5E94 HTTP ${response.status}`
+        };
+      }
+      if (typeof parsed !== "object" || parsed === null) {
+        return { ok: false, status: response.status, body: {}, message: "\u54CD\u5E94\u975E\u5BF9\u8C61" };
+      }
+      if (response.status >= 500 && attempt < TASKS_MAX_RETRY) {
+        last = {
+          ok: false,
+          status: response.status,
+          body: parsed,
+          message: `\u670D\u52A1\u7AEF\u9519\u8BEF HTTP ${response.status}`
+        };
+        await sleep7(1e3 * attempt);
+        continue;
+      }
+      return {
+        ok: response.ok,
+        status: response.status,
+        body: parsed,
+        message: ""
+      };
+    } catch (error) {
+      last = {
+        ok: false,
+        status: 0,
+        body: {},
+        message: error instanceof Error ? error.message : String(error)
+      };
+      if (attempt < TASKS_MAX_RETRY) {
+        await sleep7(1e3 * attempt);
+        continue;
+      }
+    }
+  }
+  return last;
+}
+function dataOf2(body) {
+  const data = body.data;
+  return typeof data === "object" && data !== null ? data : {};
+}
+function numOf2(source, ...keys) {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string") {
+      const parsed = Number.parseFloat(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return 0;
+}
+function strOf2(source, ...keys) {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  return "";
+}
+function boolOf(source, ...keys) {
+  for (const key of keys) {
+    if (source[key] === true) return true;
+    if (source[key] === "true") return true;
+  }
+  return false;
+}
+function codeOf2(body) {
+  return typeof body.code === "number" ? body.code : -1;
+}
+function msgOf2(body) {
+  return typeof body.msg === "string" ? body.msg : "";
+}
+function normalizeStatus2(raw) {
+  const value = raw.trim().toLowerCase();
+  if (value === "not_accepted") return "not_accepted";
+  if (value === "accepted") return "accepted";
+  if (value === "claimed") return "claimed";
+  return "unknown";
+}
+function parseTask(row) {
+  const code = strOf2(row, "task_code", "code");
+  if (code.length === 0) return null;
+  const progress = typeof row.progress === "object" && row.progress !== null ? row.progress : {};
+  const rawStatus = strOf2(row, "accept_status", "status");
+  return {
+    taskCode: code,
+    title: strOf2(row, "title", "task_name", "name"),
+    description: strOf2(row, "task_desc", "description"),
+    status: normalizeStatus2(rawStatus),
+    rawStatus,
+    current: numOf2(progress, "current"),
+    target: numOf2(progress, "target"),
+    rewardCredit: numOf2(row, "reward_credit"),
+    locked: boolOf(row, "locked"),
+    validEnd: strOf2(row, "valid_end"),
+    blockedReason: ""
+  };
+}
+async function fetchBuddyGrowthTasks(credential, product, fetcher = fetch) {
+  const result = await tasksRequest("GET", GROWTH_TASKS_PATH, credential, product, fetcher);
+  if (!result.ok) {
+    throw new Error(`buddy: \u6210\u957F\u4EFB\u52A1\u5217\u8868\u8BFB\u53D6\u5931\u8D25\uFF08HTTP ${result.status}\uFF09\uFF1A${result.message}`);
+  }
+  if (codeOf2(result.body) !== 0) {
+    throw new Error(`buddy: \u6210\u957F\u4EFB\u52A1\u5217\u8868\u8FD4\u56DE\u4E1A\u52A1\u9519\u8BEF\uFF1A${msgOf2(result.body) || codeOf2(result.body)}`);
+  }
+  const rows = dataOf2(result.body).tasks;
+  if (!Array.isArray(rows)) return [];
+  const tasks = [];
+  for (const row of rows) {
+    if (typeof row !== "object" || row === null) continue;
+    const task = parseTask(row);
+    if (task !== null) tasks.push(task);
+  }
+  return tasks;
+}
+async function fetchBuddyGrowthTaskRows(credential, product, fetcher = fetch) {
+  const result = await tasksRequest("GET", GROWTH_TASKS_PATH, credential, product, fetcher);
+  if (!result.ok || codeOf2(result.body) !== 0) return [];
+  const rows = dataOf2(result.body).tasks;
+  if (!Array.isArray(rows)) return [];
+  return rows.filter(
+    (row) => typeof row === "object" && row !== null
+  );
+}
+async function fetchBuddyHasBuddy(credential, product, fetcher = fetch) {
+  const result = await tasksRequest(
+    "GET",
+    GROWTH_BUDDY_VISIBLE_PATH,
+    credential,
+    product,
+    fetcher
+  );
+  if (!result.ok || codeOf2(result.body) !== 0) return false;
+  return boolOf(dataOf2(result.body), "has_buddy", "buddy_visible");
+}
+async function acceptBuddyGrowthTasks(credential, product, taskCodes, fetcher = fetch) {
+  const settled = /* @__PURE__ */ new Map();
+  if (taskCodes.length === 0) return settled;
+  const result = await tasksRequest(
+    "POST",
+    GROWTH_ACCEPT_PATH,
+    credential,
+    product,
+    fetcher,
+    { task_codes: taskCodes }
+  );
+  const results = dataOf2(result.body).results;
+  if (!Array.isArray(results)) return settled;
+  for (const item of results) {
+    if (typeof item !== "object" || item === null) continue;
+    const row = item;
+    const code = strOf2(row, "task_code", "code");
+    if (code.length === 0) continue;
+    settled.set(code, { status: strOf2(row, "status"), message: strOf2(row, "message") });
+  }
+  return settled;
+}
+async function claimBuddyGrowthTask(credential, product, taskCode, fetcher = fetch) {
+  const result = await tasksRequest(
+    "POST",
+    `${GROWTH_CLAIM_PATH}/${encodeURIComponent(taskCode)}/claim`,
+    credential,
+    product,
+    fetcher,
+    {}
+  );
+  const data = dataOf2(result.body);
+  return {
+    ok: result.ok,
+    status: result.status,
+    code: codeOf2(result.body),
+    message: msgOf2(result.body) || result.message,
+    credit: numOf2(data, "credit", "actual_credit", "reward_credit"),
+    energy: numOf2(data, "energy", "actual_energy", "reward_energy")
+  };
+}
+function actualCreditOf(row) {
+  return numOf2(row, "actual_credit", "credited_credit", "granted_credit");
+}
+async function runBuddyGrowthTasks(credential, product, options = {}, fetcher = fetch) {
+  const messages = [];
+  const outcomes = [];
+  const only = new Set(options.onlyTaskCodes ?? []);
+  const before = await fetchBuddyGrowthTasks(credential, product, fetcher);
+  const hasBuddy = await fetchBuddyHasBuddy(credential, product, fetcher);
+  const candidates = before.filter((task) => {
+    if (only.size > 0 && !only.has(task.taskCode)) return false;
+    if (task.locked) return false;
+    return task.status === "not_accepted" || task.status === "accepted";
+  });
+  let accepted = /* @__PURE__ */ new Map();
+  const toAccept = candidates.filter((task) => task.status === "not_accepted").map((task) => task.taskCode);
+  if (toAccept.length > 0) {
+    accepted = await acceptBuddyGrowthTasks(credential, product, toAccept, fetcher);
+    await sleep7(WRITE_GAP_MS);
+  }
+  let totalCredit = 0;
+  let totalEnergy = 0;
+  let confirmedCount = 0;
+  let unconfirmedCount = 0;
+  let blockedCount = 0;
+  for (const task of candidates) {
+    const acceptResult = accepted.get(task.taskCode);
+    if (acceptResult !== void 0 && acceptResult.status.toLowerCase() !== "accepted") {
+      const reason = acceptResult.message.length > 0 ? acceptResult.message : "\u670D\u52A1\u7AEF\u62D2\u7EDD\u63A5\u53D7\u8BE5\u4EFB\u52A1";
+      outcomes.push({
+        taskCode: task.taskCode,
+        title: task.title,
+        status: "accept_failed",
+        credit: 0,
+        energy: 0,
+        message: reason
+      });
+      blockedCount += 1;
+      continue;
+    }
+    if (task.status === "accepted" && task.target > 0 && task.current < task.target) {
+      const hint = task.description.length > 0 ? task.description : task.title;
+      outcomes.push({
+        taskCode: task.taskCode,
+        title: task.title,
+        status: "not_completed",
+        credit: 0,
+        energy: 0,
+        message: `\u9700\u8981\u5148\u5B8C\u6210\uFF1A${hint}\uFF08\u8FDB\u5EA6 ${task.current}/${task.target}\uFF09`
+      });
+      blockedCount += 1;
+      continue;
+    }
+    const claimed = await claimBuddyGrowthTask(credential, product, task.taskCode, fetcher);
+    await sleep7(WRITE_GAP_MS);
+    if (!claimed.ok) {
+      const lower = claimed.message.toLowerCase();
+      if (lower.includes("not completed")) {
+        outcomes.push({
+          taskCode: task.taskCode,
+          title: task.title,
+          status: "not_completed",
+          credit: 0,
+          energy: 0,
+          message: "\u670D\u52A1\u7AEF\u5224\u5B9A\u4EFB\u52A1\u672A\u5B8C\u6210"
+        });
+      } else if (lower.includes("already")) {
+        outcomes.push({
+          taskCode: task.taskCode,
+          title: task.title,
+          status: "already_claimed",
+          credit: 0,
+          energy: 0,
+          message: claimed.message
+        });
+      } else {
+        outcomes.push({
+          taskCode: task.taskCode,
+          title: task.title,
+          status: "failed",
+          credit: 0,
+          energy: 0,
+          message: `\u9886\u53D6\u5931\u8D25\uFF1A${claimed.message}`
+        });
+      }
+      blockedCount += 1;
+      continue;
+    }
+    const afterRows = await fetchBuddyGrowthTaskRows(credential, product, fetcher);
+    const row = afterRows.find(
+      (item) => strOf2(item, "task_code", "code") === task.taskCode
+    );
+    const readbackOk = row !== void 0 && normalizeStatus2(strOf2(row, "accept_status", "status")) === "claimed";
+    const readbackCredit = row !== void 0 ? actualCreditOf(row) : 0;
+    const serverCredit = claimed.credit > 0 ? claimed.credit : readbackCredit;
+    if (readbackOk && serverCredit > 0) {
+      totalCredit += serverCredit;
+      totalEnergy += claimed.energy;
+      confirmedCount += 1;
+      outcomes.push({
+        taskCode: task.taskCode,
+        title: task.title,
+        status: "confirmed",
+        credit: serverCredit,
+        energy: claimed.energy,
+        message: `\u56DE\u8BFB\u786E\u8BA4\u5DF2\u9886\u53D6 +${serverCredit} \u79EF\u5206`
+      });
+    } else if (readbackOk) {
+      unconfirmedCount += 1;
+      outcomes.push({
+        taskCode: task.taskCode,
+        title: task.title,
+        status: "unconfirmed",
+        credit: 0,
+        energy: 0,
+        message: "\u56DE\u8BFB\u663E\u793A\u5DF2\u9886\u53D6\uFF0C\u4F46\u670D\u52A1\u7AEF\u672A\u7ED9\u51FA\u5230\u8D26\u989D\uFF0C\u672C\u6B21\u4E0D\u8BA1\u5165\u5DF2\u9886"
+      });
+    } else {
+      unconfirmedCount += 1;
+      outcomes.push({
+        taskCode: task.taskCode,
+        title: task.title,
+        status: "unconfirmed",
+        credit: 0,
+        energy: 0,
+        message: "\u9886\u53D6\u56DE\u6267\u672A\u83B7\u56DE\u8BFB\u8BC1\u5B9E\uFF0C\u4E0D\u8BA1\u5165\u5DF2\u9886"
+      });
+    }
+  }
+  const verification = confirmedCount > 0 && (unconfirmedCount > 0 || blockedCount > 0) ? "partial" : confirmedCount > 0 ? "confirmed" : blockedCount > 0 ? "blocked" : "nothing_to_claim";
+  if (confirmedCount > 0) {
+    messages.push(`\u6210\u957F\u4EFB\u52A1\u786E\u8BA4\u5230\u8D26 ${confirmedCount} \u9879\uFF0C\u5408\u8BA1 +${totalCredit} \u79EF\u5206`);
+  }
+  if (blockedCount > 0) {
+    messages.push(`${blockedCount} \u9879\u524D\u7F6E\u672A\u6EE1\u8DB3\u6216\u884C\u4E3A\u672A\u5B8C\u6210\uFF0C\u9700\u7528\u6237\u5728\u5BA2\u6237\u7AEF\u624B\u52A8\u5B8C\u6210`);
+  }
+  if (unconfirmedCount > 0) {
+    messages.push(`${unconfirmedCount} \u9879\u56DE\u8BFB\u672A\u786E\u8BA4\uFF0C\u4E0D\u8BA1\u5165\u5DF2\u9886`);
+  }
+  if (messages.length === 0) {
+    messages.push("\u672C\u8F6E\u65E0\u6210\u957F\u4EFB\u52A1\u53EF\u9886\u53D6");
+  }
+  if (!hasBuddy) {
+    messages.push("\u8BE5\u8D26\u53F7\u5C1A\u65E0 Buddy \u5B9E\u4F8B\uFF0C\u90E8\u5206\u4EFB\u52A1\u9700\u5148\u5728\u5BA2\u6237\u7AEF\u9886\u517B Buddy");
+  }
+  return {
+    totalCredit,
+    totalEnergy,
+    outcomes,
+    tasks: before,
+    verification,
+    hasBuddy,
+    messages
+  };
+}
+
 // vendor/channel-pack/src/channel-pack-rpc.ts
 var CHANNEL_PACK_API_PATH = "/api/channel-pack";
 var CAPTCHA_CARRIER_PATH = "/api/channel-pack/captcha-carrier";
@@ -64135,6 +64513,55 @@ function registerChannelPackEndpoints(ctx, pool, lobsterai, qoder, qoderCn, trae
         const value = { autoCheckin: await autoCheckin.setEnabled(req.enabled) };
         return { ok: true, value };
       }
+      case "buddy.growthTasks": {
+        const req = payload;
+        const provider = req.provider === "workbuddy" ? "workbuddy" : "buddy";
+        const product = productById(provider);
+        if (product === void 0 || product.id !== CODEBUDDY.id) {
+          return { ok: false, error: { code: "bad-request", message: "\u6210\u957F\u4E2D\u5FC3\u4EFB\u52A1\u4EC5\u56FD\u5185\u7248 buddy \u652F\u6301" } };
+        }
+        const allAccounts = await pool.listAccounts(provider);
+        const accounts = req.accountIds !== void 0 && req.accountIds.length > 0 ? allAccounts.filter((account2) => req.accountIds.includes(account2.id)) : allAccounts;
+        const results = [];
+        let totalCredit = 0;
+        for (const account2 of accounts) {
+          try {
+            const resolved = await ctx.credentials.resolve(credentialRef11(account2.credentialRef));
+            if (!resolved) {
+              results.push({ accountId: account2.id, nickname: account2.nickname, totalCredit: 0, totalEnergy: 0, outcomes: [], hasBuddy: false, messages: ["\u51ED\u636E\u672A\u914D\u7F6E"] });
+              continue;
+            }
+            let credential = JSON.parse(resolved.value);
+            try {
+              await buddy.refreshAccountCredential(account2.credentialRef, pool, account2.id);
+              const refreshed = await ctx.credentials.resolve(credentialRef11(account2.credentialRef));
+              if (refreshed) credential = JSON.parse(refreshed.value);
+            } catch {
+            }
+            const run = await runBuddyGrowthTasks(credential, product, { onlyTaskCodes: req.taskCodes });
+            totalCredit += run.totalCredit;
+            results.push({
+              accountId: account2.id,
+              nickname: account2.nickname,
+              totalCredit: run.totalCredit,
+              totalEnergy: run.totalEnergy,
+              outcomes: run.outcomes.map((item) => ({
+                taskCode: item.taskCode,
+                title: item.title,
+                status: item.status,
+                credit: item.credit,
+                energy: item.energy,
+                message: item.message
+              })),
+              hasBuddy: run.hasBuddy,
+              messages: run.messages
+            });
+          } catch (error) {
+            results.push({ accountId: account2.id, nickname: account2.nickname, totalCredit: 0, totalEnergy: 0, outcomes: [], hasBuddy: false, messages: [String(error)] });
+          }
+        }
+        return { ok: true, value: { results, totalCredit } };
+      }
       case "buddy.growth": {
         const req = payload;
         const provider = req.provider === "workbuddy" ? "workbuddy" : "buddy";
@@ -66494,7 +66921,7 @@ async function startMinimaxDeviceAuthorization(fetcher = fetch, product = MINIMA
 }
 async function pollMinimaxDeviceToken(auth, options = {}) {
   const fetcher = options.fetcher ?? fetch;
-  const sleep7 = options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const sleep8 = options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const now = options.now ?? Date.now;
   const product = options.product ?? MINIMAX;
   const deadline = now() + auth.expiresInSec * 1e3;
@@ -66515,12 +66942,12 @@ async function pollMinimaxDeviceToken(auth, options = {}) {
     const status = nonEmptyString3(record.status);
     const error = nonEmptyString3(record.error);
     if (response.ok && status === "pending") {
-      await sleep7(intervalMs);
+      await sleep8(intervalMs);
       continue;
     }
     if (response.ok && status === "slow_down") {
       intervalMs += 5e3;
-      await sleep7(intervalMs);
+      await sleep8(intervalMs);
       continue;
     }
     if (response.ok && (status === "denied" || status === "access_denied")) {
@@ -66530,12 +66957,12 @@ async function pollMinimaxDeviceToken(auth, options = {}) {
       throw new MinimaxLoginExpiredError();
     }
     if (error === "authorization_pending") {
-      await sleep7(intervalMs);
+      await sleep8(intervalMs);
       continue;
     }
     if (error === "slow_down") {
       intervalMs += 5e3;
-      await sleep7(intervalMs);
+      await sleep8(intervalMs);
       continue;
     }
     if (response.ok) return parseMinimaxTokenGrant(body, void 0, product);

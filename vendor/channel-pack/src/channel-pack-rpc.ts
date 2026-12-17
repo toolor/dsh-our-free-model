@@ -167,6 +167,8 @@ import type {
   RpcSendSmsResponse,
   RpcSubmitSmsRequest,
   RpcSubmitSmsResponse,
+  RpcBuddyGrowthTasksRequest,
+  RpcBuddyGrowthTasksResponse,
   RpcOnboardingStatusRequest,
   RpcOnboardingStatusResponse,
   RpcOnboardingClaimRequest,
@@ -222,6 +224,7 @@ import type { BuddyCredential } from './buddy.js'
 import { CODEBUDDY, productById, type BuddyProduct } from './product.js'
 import { fetchCreditBalance, fetchCheckinStatus, claimDailyCheckin } from './buddy-credits.js'
 import { runBuddyGrowth } from './buddy-growth.js'
+import { runBuddyGrowthTasks } from './buddy-growth-tasks.js'
 
 /** Channel Pack RPC API 路径 */
 export const CHANNEL_PACK_API_PATH = '/api/channel-pack'
@@ -4083,6 +4086,60 @@ function registerChannelPackEndpoints(
         }
         const value: RpcUsageAutoCheckinResponse = { autoCheckin: await autoCheckin.setEnabled(req.enabled) }
         return { ok: true, value }
+      }
+
+      case 'buddy.growthTasks': {
+        // 成长中心任务（accept → 行为 → claim → 回读确认），仅国内版 buddy/workbuddy。
+        // ⚠️ 手动触发用；大部分任务需要**真实用户行为**（对话、关注公众号…），
+        // 服务端会校验 progress，本实现**如实报告未完成**，不伪造行为。
+        const req = payload as RpcBuddyGrowthTasksRequest
+        const provider = req.provider === 'workbuddy' ? 'workbuddy' : 'buddy'
+        const product = productById(provider)
+        if (product === undefined || product.id !== CODEBUDDY.id) {
+          return { ok: false, error: { code: 'bad-request', message: '成长中心任务仅国内版 buddy 支持' } }
+        }
+        const allAccounts = await pool.listAccounts(provider)
+        const accounts = req.accountIds !== undefined && req.accountIds.length > 0
+          ? allAccounts.filter((account) => req.accountIds!.includes(account.id))
+          : allAccounts
+        const results: RpcBuddyGrowthTasksResponse['results'] = []
+        let totalCredit = 0
+        for (const account of accounts) {
+          try {
+            const resolved = await ctx.credentials.resolve(credentialRef(account.credentialRef))
+            if (!resolved) {
+              results.push({ accountId: account.id, nickname: account.nickname, totalCredit: 0, totalEnergy: 0, outcomes: [], hasBuddy: false, messages: ['凭据未配置'] })
+              continue
+            }
+            let credential = JSON.parse(resolved.value) as BuddyCredential
+            try {
+              await buddy.refreshAccountCredential(account.credentialRef, pool, account.id)
+              const refreshed = await ctx.credentials.resolve(credentialRef(account.credentialRef))
+              if (refreshed) credential = JSON.parse(refreshed.value) as BuddyCredential
+            } catch { /* 续期失败沿用旧凭据 */ }
+            const run = await runBuddyGrowthTasks(credential, product, { onlyTaskCodes: req.taskCodes })
+            totalCredit += run.totalCredit
+            results.push({
+              accountId: account.id,
+              nickname: account.nickname,
+              totalCredit: run.totalCredit,
+              totalEnergy: run.totalEnergy,
+              outcomes: run.outcomes.map((item) => ({
+                taskCode: item.taskCode,
+                title: item.title,
+                status: item.status,
+                credit: item.credit,
+                energy: item.energy,
+                message: item.message,
+              })),
+              hasBuddy: run.hasBuddy,
+              messages: run.messages,
+            })
+          } catch (error) {
+            results.push({ accountId: account.id, nickname: account.nickname, totalCredit: 0, totalEnergy: 0, outcomes: [], hasBuddy: false, messages: [String(error)] })
+          }
+        }
+        return { ok: true, value: { results, totalCredit } satisfies RpcBuddyGrowthTasksResponse }
       }
 
       case 'buddy.growth': {

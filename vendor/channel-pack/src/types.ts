@@ -1490,3 +1490,61 @@ export interface RpcUsageAutoCheckinRequest {
 export interface RpcUsageAutoCheckinResponse {
   autoCheckin: RpcUsageAutoCheckinState
 }
+
+/**
+ * ========================================
+ * 成长中心任务（仅 WorkBuddy / CodeBuddy 国内版）
+ * ========================================
+ *
+ * ⚠️ 与 `credits.*`（每日签到）**语义独立**：成长任务是**行为任务**
+ * （对话、关注、应用体验…），一个账号一次性或周期性拿奖；
+ * 且大部分任务需要**真实用户行为**，服务端会校验 `progress`。
+ *
+ * ⚠️ 与 `buddy.growth`（宠物探险 + 盲盒）也是**两套**：
+ * 那个是「等结果型」延迟奖励，这个是「行为型」任务链。
+ */
+
+/** RPC: 跑一轮成长中心任务。 */
+export interface RpcBuddyGrowthTasksRequest {
+  /** 留空 = 处理全部候选任务；给出 = 只处理这些任务码。 */
+  taskCodes?: string[]
+  /** 留空 = 该 provider 下全部账号；给出 = 只跑这些账号。 */
+  accountIds?: string[]
+  /** 留空 = 国内版 buddy；`workbuddy` = 国际版（但国际版无成长中心，会被拒绝）。 */
+  provider?: string
+}
+
+/** RPC: 单个成长任务的结论。 */
+export interface RpcBuddyGrowthTaskOutcome {
+  taskCode: string
+  title: string
+  /** `confirmed` = 回读证实已到账；其余见模块注释。 */
+  status: confirmed | already_claimed | not_completed | accept_failed | unconfirmed | failed
+  /** 本次实际到账的积分（**只有 `confirmed` 时 > 0**）。 */
+  credit: number
+  /** 本次实际到账的能量。 */
+  energy: number
+  /** 说明（失败原因 / 前置未满足 / 未确认原因）。 */
+  message: string
+}
+
+/** RPC: 成长中心任务的响应。 */
+export interface RpcBuddyGrowthTasksResponse {
+  /** 逐账号结果。 */
+  results: {
+    accountId: string
+    nickname: string
+    /** 本次确认到账的积分合计。 */
+    totalCredit: number
+    /** 本次确认到账的能量合计。 */
+    totalEnergy: number
+    /** 逐任务结论。 */
+    outcomes: RpcBuddyGrowthTaskOutcome[]
+    /** 该账号是否有 Buddy 实例（`first_buddy` 等任务的前置）。 */
+    hasBuddy: boolean
+    /** 人类可读摘要。 */
+    messages: string[]
+  }[]
+  /** 全部账号合计到账积分。 */
+  totalCredit: number
+}
