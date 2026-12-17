@@ -61709,6 +61709,12 @@ async function claimBuddyGrowthTask(credential, product, taskCode, fetcher = fet
 function actualCreditOf(row) {
   return numOf2(row, "actual_credit", "credited_credit", "granted_credit");
 }
+function isExpiringSoon(validEnd) {
+  const parsed = Date.parse(validEnd);
+  if (!Number.isFinite(parsed)) return false;
+  const delta = parsed - Date.now();
+  return delta > 0 && delta < 48 * 60 * 60 * 1e3;
+}
 async function runBuddyGrowthTasks(credential, product, options = {}, fetcher = fetch) {
   const messages = [];
   const outcomes = [];
@@ -61764,13 +61770,14 @@ async function runBuddyGrowthTasks(credential, product, options = {}, fetcher = 
     if (!claimed.ok) {
       const lower = claimed.message.toLowerCase();
       if (lower.includes("not completed")) {
+        const hint = task.description.length > 0 ? task.description : task.title;
         outcomes.push({
           taskCode: task.taskCode,
           title: task.title,
           status: "not_completed",
           credit: 0,
           energy: 0,
-          message: "\u670D\u52A1\u7AEF\u5224\u5B9A\u4EFB\u52A1\u672A\u5B8C\u6210"
+          message: `\u670D\u52A1\u7AEF\u5224\u5B9A\u4EFB\u52A1\u672A\u5B8C\u6210\uFF0C\u9700\u8981\u5148\u5B8C\u6210\uFF1A${hint}`
         });
       } else if (lower.includes("already")) {
         outcomes.push({
@@ -61850,6 +61857,12 @@ async function runBuddyGrowthTasks(credential, product, options = {}, fetcher = 
   }
   if (!hasBuddy) {
     messages.push("\u8BE5\u8D26\u53F7\u5C1A\u65E0 Buddy \u5B9E\u4F8B\uFF0C\u90E8\u5206\u4EFB\u52A1\u9700\u5148\u5728\u5BA2\u6237\u7AEF\u9886\u517B Buddy");
+  }
+  const expiring = before.filter((task) => task.validEnd.length > 0 && isExpiringSoon(task.validEnd));
+  if (expiring.length > 0) {
+    messages.push(
+      `${expiring.length} \u9879\u4EFB\u52A1\u5373\u5C06\u5230\u671F\uFF1A${expiring.map((task) => `${task.title}\uFF08${task.validEnd.slice(0, 10)}\uFF09`).join("\u3001")}`
+    );
   }
   return {
     totalCredit,
