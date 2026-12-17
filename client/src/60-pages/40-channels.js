@@ -26,6 +26,9 @@
       { id: 'minimax', name: 'MiniMax Code', org: 'MiniMax', accent: '#E4007F', note: '设备码 + PKCE，每日签到', login: 'browser' },
       { id: 'zcode', name: 'ZCode', org: '智谱', accent: '#3B6EF6', note: '浏览器登录（需本机可开浏览器）', login: 'browser' },
       { id: 'gemini', name: 'Gemini', org: 'Google Code Assist', accent: '#4285F4', note: '本地回调 OAuth 免费线', login: 'browser' },
+      // 本 fork 保留的腾讯 CodeBuddy 系渠道（上游 2026-10-25 剔除）
+      { id: 'buddy', name: 'CodeBuddy', org: '腾讯', accent: '#0A8FEE', note: '国内版 · 每日签到 100 积分', login: 'browser' },
+      { id: 'workbuddy', name: 'WorkBuddy', org: '腾讯', accent: '#1E6FFF', note: '国际版 · 每日签到积分', login: 'browser' },
     ]
 
     // Keep the shared provider records unchanged; translate only their display copy.
@@ -41,6 +44,8 @@
         case 'minimax': return { ...channel, note: t('chan.note.minimax') }
         case 'zcode': return { ...channel, org: t('chan.org.zhipu'), note: t('chan.note.zcode') }
         case 'gemini': return { ...channel, note: t('chan.note.gemini') }
+        case 'buddy': return { ...channel, org: t('chan.org.tencent'), note: t('chan.note.buddy') }
+        case 'workbuddy': return { ...channel, org: t('chan.org.tencent'), note: t('chan.note.workbuddy') }
         default: return channel
       }
     }

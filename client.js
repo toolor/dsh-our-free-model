@@ -684,6 +684,9 @@ window.__ModuleLoader__.load({
         'chan.note.minimax': '设备码 + PKCE，每日签到',
         'chan.note.zcode': '浏览器登录（需本机可开浏览器）',
         'chan.note.gemini': '本地回调 OAuth 免费线',
+        'chan.org.tencent': '腾讯',
+        'chan.note.buddy': '国内版 · 每日签到 100 积分',
+        'chan.note.workbuddy': '国际版 · 每日签到积分',
         'chan.search': '搜索渠道、厂商或 ID',
         'chan.filterStatus': '连接状态',
         'chan.filterAll': '全部',
@@ -1847,6 +1850,9 @@ window.__ModuleLoader__.load({
         'chan.note.minimax': 'Device code + PKCE, daily check-in',
         'chan.note.zcode': 'Browser sign-in (requires a local browser)',
         'chan.note.gemini': 'Free OAuth lane with a local callback',
+        'chan.org.tencent': 'Tencent',
+        'chan.note.buddy': 'China build · 100 credits per daily check-in',
+        'chan.note.workbuddy': 'International build · daily check-in credits',
         'chan.search': 'Search channel, vendor or ID',
         'chan.filterStatus': 'Connection status',
         'chan.filterAll': 'All',
@@ -8890,6 +8896,9 @@ html[data-ofm-quality="low"] .ofm_root::before{content:none!important}
       { id: 'minimax', name: 'MiniMax Code', org: 'MiniMax', accent: '#E4007F', note: '设备码 + PKCE，每日签到', login: 'browser' },
       { id: 'zcode', name: 'ZCode', org: '智谱', accent: '#3B6EF6', note: '浏览器登录（需本机可开浏览器）', login: 'browser' },
       { id: 'gemini', name: 'Gemini', org: 'Google Code Assist', accent: '#4285F4', note: '本地回调 OAuth 免费线', login: 'browser' },
+      // 本 fork 保留的腾讯 CodeBuddy 系渠道（上游 2026-10-25 剔除）
+      { id: 'buddy', name: 'CodeBuddy', org: '腾讯', accent: '#0A8FEE', note: '国内版 · 每日签到 100 积分', login: 'browser' },
+      { id: 'workbuddy', name: 'WorkBuddy', org: '腾讯', accent: '#1E6FFF', note: '国际版 · 每日签到积分', login: 'browser' },
     ]
 
     // Keep the shared provider records unchanged; translate only their display copy.
@@ -8905,6 +8914,8 @@ html[data-ofm-quality="low"] .ofm_root::before{content:none!important}
         case 'minimax': return { ...channel, note: t('chan.note.minimax') }
         case 'zcode': return { ...channel, org: t('chan.org.zhipu'), note: t('chan.note.zcode') }
         case 'gemini': return { ...channel, note: t('chan.note.gemini') }
+        case 'buddy': return { ...channel, org: t('chan.org.tencent'), note: t('chan.note.buddy') }
+        case 'workbuddy': return { ...channel, org: t('chan.org.tencent'), note: t('chan.note.workbuddy') }
         default: return channel
       }
     }
