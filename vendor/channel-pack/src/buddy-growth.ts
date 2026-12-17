@@ -150,8 +150,18 @@ function msgOf(body: Record<string, unknown>): string {
   return typeof body.msg === 'string' ? body.msg : ''
 }
 
-/** 401/403 = 凭据失效，单独归类提示重新登录；其余状态码不猜因。 */
-function authMessage(status: number): string {
+/**
+ * 401/403 = 凭据失效，单独归类提示重新登录；其余状态码不猜因。
+ *
+ * ⚠️ 403 不能一概而论：腾讯后端对「账号没有激活宠物」也回 HTTP 403 +
+ * `{"code":403,"msg":"no active buddy"}`（2026-12-17 实测，AirPort / 阿玉鸭），
+ * 这与登录态无关，重新登录也修不好。只有 msg 明确是 no active buddy 时才
+ * 单独归类；其余 403 仍按凭据失效提示。
+ */
+function authMessage(status: number, body?: Record<string, unknown>): string {
+  if (status === 403 && msgOf(body ?? {}).toLowerCase().includes('no active buddy')) {
+    return '该账号尚未激活 Buddy 宠物，请先在 CodeBuddy 客户端里领取/激活宠物后再试'
+  }
   if (status === 401 || status === 403) return `凭据已失效（HTTP ${status}），请重新登录该账号`
   return ''
 }
@@ -200,7 +210,7 @@ async function runTravel(
 ): Promise<BuddyTravelResult> {
   const status = await growthRequest('GET', TRAVEL_STATUS_PATH, credential, product, fetcher)
   if (!status.ok || codeOf(status.body) !== 0) {
-    const auth = authMessage(status.status)
+    const auth = authMessage(status.status, status.body)
     return { credit: 0, action: 'error', message: auth || `探险状态查询失败 ${status.message || msgOf(status.body) || status.status}` }
   }
   const data = dataOf(status.body)
@@ -220,7 +230,7 @@ async function runTravel(
       notes.push(`领旅行礼物 +${credit} 积分`)
       travel = 'idle' // 领完即可判断是否派新一趟，同轮完成
     } else {
-      const auth = authMessage(claim.status)
+      const auth = authMessage(claim.status, claim.body)
       return { credit: 0, action: 'error', message: auth || `探险领取失败 code=${codeOf(claim.body)} ${msgOf(claim.body)}` }
     }
   }
@@ -260,7 +270,7 @@ async function runTravel(
       notes.push('今日旅行名额已用完，不再派出')
       return { credit, action: 'limit', message: notes.join('；') }
     }
-    const auth = authMessage(depart.status)
+    const auth = authMessage(depart.status, depart.body)
     return { credit, action: 'error', message: auth || `派出失败 code=${codeOf(depart.body)} ${failMsg}` }
   }
 
@@ -276,7 +286,7 @@ async function runBox(
 ): Promise<BuddyBoxResult> {
   const quota = await growthRequest('GET', QUOTA_PATH, credential, product, fetcher)
   if (!quota.ok || codeOf(quota.body) !== 0) {
-    const auth = authMessage(quota.status)
+    const auth = authMessage(quota.status, quota.body)
     return { credit: 0, opened: 0, action: 'error', message: auth || `盲盒额度查询失败 ${quota.message || quota.status}` }
   }
   const q = dataOf(quota.body)
@@ -297,7 +307,7 @@ async function runBox(
   if (open.status === 429 || /limit|能量不足/i.test(failMsg)) {
     return { credit: 0, opened: 0, action: 'none', message: `开盲盒未成：${failMsg || `HTTP ${open.status}`}` }
   }
-  const auth = authMessage(open.status)
+  const auth = authMessage(open.status, open.body)
   return { credit: 0, opened: 0, action: 'error', message: auth || `开盲盒失败 code=${codeOf(open.body)} ${failMsg}` }
 }
 

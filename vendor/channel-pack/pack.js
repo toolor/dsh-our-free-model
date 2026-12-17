@@ -61220,7 +61220,10 @@ function codeOf(body) {
 function msgOf(body) {
   return typeof body.msg === "string" ? body.msg : "";
 }
-function authMessage(status) {
+function authMessage(status, body) {
+  if (status === 403 && msgOf(body ?? {}).toLowerCase().includes("no active buddy")) {
+    return "\u8BE5\u8D26\u53F7\u5C1A\u672A\u6FC0\u6D3B Buddy \u5BA0\u7269\uFF0C\u8BF7\u5148\u5728 CodeBuddy \u5BA2\u6237\u7AEF\u91CC\u9886\u53D6/\u6FC0\u6D3B\u5BA0\u7269\u540E\u518D\u8BD5";
+  }
   if (status === 401 || status === 403) return `\u51ED\u636E\u5DF2\u5931\u6548\uFF08HTTP ${status}\uFF09\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u8BE5\u8D26\u53F7`;
   return "";
 }
@@ -61240,7 +61243,7 @@ function fmtEta(arriveAt, serverNow) {
 async function runTravel(credential, product, fetcher) {
   const status = await growthRequest("GET", TRAVEL_STATUS_PATH, credential, product, fetcher);
   if (!status.ok || codeOf(status.body) !== 0) {
-    const auth = authMessage(status.status);
+    const auth = authMessage(status.status, status.body);
     return { credit: 0, action: "error", message: auth || `\u63A2\u9669\u72B6\u6001\u67E5\u8BE2\u5931\u8D25 ${status.message || msgOf(status.body) || status.status}` };
   }
   const data = dataOf(status.body);
@@ -61258,7 +61261,7 @@ async function runTravel(credential, product, fetcher) {
       notes.push(`\u9886\u65C5\u884C\u793C\u7269 +${credit} \u79EF\u5206`);
       travel = "idle";
     } else {
-      const auth = authMessage(claim.status);
+      const auth = authMessage(claim.status, claim.body);
       return { credit: 0, action: "error", message: auth || `\u63A2\u9669\u9886\u53D6\u5931\u8D25 code=${codeOf(claim.body)} ${msgOf(claim.body)}` };
     }
   }
@@ -61291,7 +61294,7 @@ async function runTravel(credential, product, fetcher) {
       notes.push("\u4ECA\u65E5\u65C5\u884C\u540D\u989D\u5DF2\u7528\u5B8C\uFF0C\u4E0D\u518D\u6D3E\u51FA");
       return { credit, action: "limit", message: notes.join("\uFF1B") };
     }
-    const auth = authMessage(depart.status);
+    const auth = authMessage(depart.status, depart.body);
     return { credit, action: "error", message: auth || `\u6D3E\u51FA\u5931\u8D25 code=${codeOf(depart.body)} ${failMsg}` };
   }
   return { credit, action: "unknown", message: `\u5BA0\u7269\u72B6\u6001\u672A\u77E5\uFF1A${state}` };
@@ -61299,7 +61302,7 @@ async function runTravel(credential, product, fetcher) {
 async function runBox(credential, product, fetcher) {
   const quota = await growthRequest("GET", QUOTA_PATH, credential, product, fetcher);
   if (!quota.ok || codeOf(quota.body) !== 0) {
-    const auth2 = authMessage(quota.status);
+    const auth2 = authMessage(quota.status, quota.body);
     return { credit: 0, opened: 0, action: "error", message: auth2 || `\u76F2\u76D2\u989D\u5EA6\u67E5\u8BE2\u5931\u8D25 ${quota.message || quota.status}` };
   }
   const q = dataOf(quota.body);
@@ -61320,7 +61323,7 @@ async function runBox(credential, product, fetcher) {
   if (open.status === 429 || /limit|能量不足/i.test(failMsg)) {
     return { credit: 0, opened: 0, action: "none", message: `\u5F00\u76F2\u76D2\u672A\u6210\uFF1A${failMsg || `HTTP ${open.status}`}` };
   }
-  const auth = authMessage(open.status);
+  const auth = authMessage(open.status, open.body);
   return { credit: 0, opened: 0, action: "error", message: auth || `\u5F00\u76F2\u76D2\u5931\u8D25 code=${codeOf(open.body)} ${failMsg}` };
 }
 async function runBuddyGrowth(credential, product, fetcher = fetch) {
