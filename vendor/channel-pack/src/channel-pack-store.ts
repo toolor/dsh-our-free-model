@@ -357,6 +357,10 @@ const REF_PREFIX_TO_PROVIDER: ReadonlyArray<readonly [string, string]> = [
   // `tests/unit/channel-pack-store.spec.ts` 的「恢复表覆盖客户端 PROVIDERS 的全部
   // provider（从真实清单派生）」用例锁死 —— 合并新增 provider 前**先跑它**。
   ['GEMINI', 'gemini'],
+  // CodeBuddy 系（合并恢复）：buddy=国内版 CodeBuddy，workbuddy=国际版 WorkBuddy。
+  // ⚠️ 正则按前缀长度降序，WORKBUDDY(10) 必排在 BUDDY(5) 前，避免误归属。
+  ['BUDDY', 'buddy'],
+  ['WORKBUDDY', 'workbuddy'],
 ]
 
 /** 已实现渠道的统一判定，拒绝未知渠道且不依赖旧产品黑名单。 */

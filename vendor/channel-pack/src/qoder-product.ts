@@ -477,106 +477,23 @@ export const QODER: QoderProduct = {
  * 字段口径与国际版表完全一致，见 `QoderFallbackModel` 的注释。
  */
 const QODER_CN_FALLBACK_MODELS: readonly QoderFallbackModel[] = [
-  // ⚠️ 全部数值逐条对照本机 CN catalog-v6 的 chat 场景实解值（2026-09-27）。
-  // 国际版曾因为「手工估值 + 单测只断言 id 列表」让价格漂移长期未被发现
-  // （14 个模型有偏差，用户报障）。改本表必须重新跑探针对照。
-  //
-  // ⚠️ **`contextWindow` 取官方档位表 `context_config` 的最大档，不是 `max_input_tokens`。**
-  //
-  // 两个字段经常自相矛盾（CN `dmodel`：`max_input_tokens: 96000`，档位表却是
-  // `{200K, 400K, 1M}`），而**官方客户端只认后者**：`isContextWindowSupportedByModel()`
-  // 把值换算成整数后交给 `zX()`，`zX()` 一旦发现档位表存在就**只检查「是否为表内成员」**，
-  // 那条 `max_input_tokens` 兜底分支（`t <= n`）根本不会执行
-  // （asar 证据：`function zX(A,e){…let i=Yai(A);if(i)return i.includes(t);…}`）。
-  // 故照 `max_input_tokens` 填（180K / 96K）会让 DSH 远早于官方能力就触发压缩。
-  //
-  // 实测（2026-09-27，CN 网关加密端点，`scripts/probe-qoder-context-needle.mjs`）：
-  // `max_input_tokens` 与 `parameters.context_length` **都不构成**服务端约束 ——
-  // 同一份 400K 提示在声明 180K / 200K / 1M / 不发该字段时**全部完整送达**
-  // （`prompt_tokens` 一致）；声明 96K 的 `dmodel` 也照收 852K。
-  //
-  // ⚠️ **上限因模型而异，不是网关统一值**（这是被实测推翻的早期结论）。
-  // 逐模型实测的最大通过量（针埋在提示正中间，命中即证明未被截断）：
-  //
-  // | 模型 | 实测通过最大 | 服务端实际计入 | 越界点 | 越界错误形态 |
-  // |---|---|---|---|---|
-  // | `dfmodel` | 938,000 目标 | **999,991** | ≈1,002,000 | `Internal Server Error` |
-  // | `qfmodel` | 984,000 目标 | **983,490** | 990,000 | 参数错误 + `Range … [1, 983616]` |
-  // | `dmodel` | 800,000 目标 | **852,951** | 985,000 | `Internal Server Error` |
-  //
-  // ⚠️ **`983,616`（`1M − 16K`）只对报了它的那个模型成立，不能推广成全局上限** ——
-  // `dfmodel` 实测通过到 999,991，已超过该数。
-  //
-  // ⇒ **取值口径（用户 2026-09-27 定）**：**档位表有 1M 档就填 1M**。
-  // - `qfmodel` / `dfmodel` / `dmodel` 及以下各条：**填 1M**。
-  //   `qfmodel` 与 `dfmodel` 的实测已逼近 1M（983,490 / 999,991）；
-  //   `dmodel` 的实测只到 852,951（985,000 越界），但它是**档位表成员 1M**
-  //   —— 采信官方档位表，且 1M × 0.8 = 800K 的压缩阈值低于 852,951 这个
-  //   已知安全点，故填 1M 在 DSH 侧安全。
-  // - `mmodel`：档位表**只有 200K 一档**，故填 200K。
-  // - `auto`：无档位表，沿用 200K。
-  //
-  // ⚠️ **思考档位**（`efforts` / `defaultEffort` / `supportsDisable`）逐条对照
-  // 客户端算法复刻结果（`scripts/probe-qoder-effort-fields.mjs`）。三条口径：
-  // - `efforts` 取自目录 `thinking_config.enabled.efforts` 的**键**（目录原序）；
-  // - `defaultEffort` 取该对象里 `is_default: true` 的键；
-  // - `supportsDisable` = 目录存在 `thinking_config.disabled` 分支。
-  // ⚠️ **`qmodel` / `qmodel_latest` 只有「关闭思考」**：目录里它们的 `enabled`
-  // **没有 `efforts` 键**，只有 `disabled` + `enabled.is_default` ——
-  // 即官方就只提供「关」这一个选项（用户 2026-09-28 确认：
-  // 「上面两个没有思考档位就是关闭的意思」）。不要给它们补默认档位。
-  // ⚠️ `q37fmodel` / `mmodel` / `auto` **连 `thinking_config` 都没有** →
-  // 完全不可选（界面显示「当前模型未提供推理等级」，与 IDE 的「不支持」一致）。
-  { id: 'auto', name: 'Auto', contextWindow: 200_000, supportsImage: true, supportsThinking: true, priceFactor: 0.5 },
-  // 免费额度模型（isFree=true）：e2e 探针默认用它们，以免消耗积分。
-  {
-    id: 'qmodel_38max', name: 'Qwen3.8-Max', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true,
-    isFree: true, priceFactor: 0.2, efforts: ['xhigh', 'low', 'medium'], defaultEffort: 'medium', supportsDisable: true,
-    promotion: { active: true, discountFactor: 0.4, beforePromotionPriceFactor: 0.5, windowStart: '22:00', windowEnd: '08:00', badgeZh: '错峰 4 折' },
-  },
-  {
-    // ⚠️ `priceFactor: 0` 是**免费**，不是缺失 —— 0 是合法值，不能用 `> 0` 过滤。
-    // 实测最大窗口：984,000 目标 → 服务端计入 **983,490**（越界点 990,000，
-    // 越界时服务端回 `Range of input length should be [1, 983616]`）。填 1M。
-    id: 'qfmodel', name: 'Qwen3.8-Flash', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true,
-    isFree: true, priceFactor: 0, originalPriceFactor: 0.1, efforts: ['xhigh', 'low', 'medium'], defaultEffort: 'medium', supportsDisable: true,
-  },
-  {
-    // ⚠️ **没有 `efforts`，只有「关闭思考」**（见本表前的口径注释）。
-    id: 'qmodel_latest', name: 'Qwen3.7-Max', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true,
-    priceFactor: 0.1, supportsDisable: true,
-    promotion: { active: true, discountFactor: 0.2, beforePromotionPriceFactor: 0.5, windowStart: '22:00', windowEnd: '08:00', badgeZh: '错峰2折' },
-  },
-  {
-    // ⚠️ 同上：只有「关闭思考」。
-    id: 'qmodel', name: 'Qwen3.7-Plus', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true,
-    priceFactor: 0.04, supportsDisable: true,
-    promotion: { active: true, discountFactor: 0.4, beforePromotionPriceFactor: 0.1, windowStart: '22:00', windowEnd: '08:00', badgeZh: '错峰4折' },
-  },
-  // CN 独有：Qwen3.7-Flash（国际版目录无此 key）
-  // ⚠️ 目录里**完全没有 `thinking_config`** → 不可选档位（IDE 显示「不支持」）。
-  { id: 'q37fmodel', name: 'Qwen3.7-Flash', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.1 },
-  // ⚠️ CN 的 `max_input_tokens` 是 96000，但档位表与其它模型一样有 1M 档；
-  // 官方客户端只认档位表 → **填 1M**（用户 2026-09-27 定：档位表有 1M 就填 1M）。
-  // 实测只探到 800,000 目标 → 服务端计入 **852,951** 通过，985,000 时越界且
-  // **只回 `Internal Server Error`（未给出区间）**，故它的真实天花板未探明；
-  // 但 1M × 0.8 = 800K 的压缩阈值低于 852,951 这个已证安全点，故 1M 在 DSH 侧安全。
+  // ⚙️ 由 Qoder CN 实时 model/list（COSY 签名 GET gateway.qoder.com.cn/algo/api/v2/model/list）生成，采集于 2026-12-02。
+  // 口径：contextWindow 取 context_config 最大档（有 1M 填 1M），非 max_input_tokens；efforts 取 thinking_config.enabled.efforts 键；
+  //       supportsDisable = 存在 thinking_config.disabled；priceFactor 为采集时刻生效价（含错峰促销，会随窗口变化，仅供参考）。
+  // 刷新方式：跑 fetch-qoder-models.mjs 拉实时 JSON → gen-qoder-cn-catalog.mjs --apply 重生成。
+  { id: 'auto', name: 'Auto', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.3 },
+  { id: 'qmodel_latest', name: 'Qwen4-Max', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.4, efforts: ['xhigh', 'high', 'low'], defaultEffort: 'high', supportsDisable: true },
+  { id: 'qmodel_38max', name: 'Qwen3.8-Max', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.5, efforts: ['xhigh', 'low', 'medium'], defaultEffort: 'medium', supportsDisable: true, promotion: { active: false, discountFactor: 0.4, beforePromotionPriceFactor: 0.5, windowStart: '22:00', windowEnd: '08:00', badgeZh: '错峰 4 折' } },
+  { id: 'qfmodel', name: 'Qwen3.8-Flash', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.1, efforts: ['xhigh', 'low', 'medium'], defaultEffort: 'medium', supportsDisable: true, promotion: { active: false, discountFactor: 0.4, beforePromotionPriceFactor: 0.1, windowStart: '22:00', windowEnd: '08:00', badgeZh: '错峰 4 折' } },
+  { id: 'jmodel', name: 'Step-5', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.18, originalPriceFactor: 0.3, efforts: ['high', 'max', 'low', 'medium'], defaultEffort: 'high', supportsDisable: true },
   { id: 'dmodel', name: 'DeepSeek-V4-Pro', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.5, efforts: ['high', 'max'], defaultEffort: 'max', supportsDisable: true },
-  // ⚠️ CN 的 `is_reasoning` 为 false（国际版为 true），故不声明 supportsThinking。
-  // 实测最大窗口：938,000 目标 → 服务端计入 **999,991** 通过（连续 3 次可复现），
-  // 939,000 时越界（`Internal Server Error`）→ 真实上限≈1,000,000。填 1M。
-  { id: 'dfmodel', name: 'DeepSeek-Flash', contextWindow: 1_000_000, supportsImage: true, priceFactor: 0.1, efforts: ['high', 'max', 'low'], defaultEffort: 'max', supportsDisable: true },
-  // ⚠️ `gmodel` / `gfmodel` / `kmodel*` 有档位但**无 `disabled` 分支** → 不能关闭。
-  { id: 'gmodel', name: 'GLM-5.3', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.8, efforts: ['high', 'low', 'max'], defaultEffort: 'max' },
+  { id: 'dfmodel', name: 'DeepSeek-Flash', contextWindow: 1_000_000, supportsImage: true, priceFactor: 0.1, efforts: ['high', 'max', 'low'], defaultEffort: 'high', supportsDisable: true },
+  { id: 'gmodel_latest', name: 'GLM-5.4', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.8, efforts: ['high', 'low', 'max'], defaultEffort: 'high' },
+  { id: 'gmodel', name: 'GLM-5.3', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.8, efforts: ['high', 'low', 'max'], defaultEffort: 'high' },
   { id: 'gfmodel', name: 'GLM-5.3-Flash', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.1, efforts: ['high', 'max'], defaultEffort: 'max' },
-  // CN 独有：GLM-5.2（国际版目录无此 key）
-  { id: 'gm51model', name: 'GLM-5.2', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.6, efforts: ['high', 'max'], defaultEffort: 'max', supportsDisable: true },
-  { id: 'kmodel_latest', name: 'Kimi-K3', contextWindow: 1_000_000, supportsImage: true, priceFactor: 1.4, efforts: ['high', 'low', 'max'], defaultEffort: 'max' },
-  { id: 'kmodel', name: 'Kimi-K2.8-Preview', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.8, efforts: ['high', 'low', 'max'], defaultEffort: 'max' },
-  // ⚠️ 版本是 **M2.7**（国际版 M3），且 CN 的 `is_vl` 为 false，故两个标记都不写。
-  // ⚠️ 唯一档位表只有 200K 一档的 CN 模型 —— 不要跟着其它条改成 1M。
-  // ⚠️ 目录里也**没有 `thinking_config`** → 不可选档位（与 IDE「不支持」一致）。
-  { id: 'mmodel', name: 'MiniMax-M2.7', contextWindow: 200_000, priceFactor: 0.2 },
+  { id: 'kmodel_latest', name: 'Kimi-K3.1-Pro', contextWindow: 1_000_000, supportsImage: true, priceFactor: 1, efforts: ['high', 'low', 'max'], defaultEffort: 'high' },
+  { id: 'kmodel', name: 'Kimi-K2.8-Preview', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.8, efforts: ['high', 'low', 'max'], defaultEffort: 'high' },
+  { id: 'mmodel', name: 'MiniMax-M3.1-Flash', contextWindow: 1_000_000, supportsImage: true, supportsThinking: true, priceFactor: 0.1, efforts: ['xhigh', 'high', 'low', 'max', 'medium'], defaultEffort: 'xhigh' },
 ]
 
 /** Qoder provider 配置（**中国版**）。 */
@@ -627,7 +544,7 @@ export const QODER_CN: QoderProduct = {
   userAgentPrefix: 'qoder',
   defaultCredentialRef: 'QODERCN_ACCESS_TOKEN',
   fallbackModels: QODER_CN_FALLBACK_MODELS,
-  catalogSnapshotDate: '2026-09-27',
+  catalogSnapshotDate: '2026-12-02',
 }
 
 /**

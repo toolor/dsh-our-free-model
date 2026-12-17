@@ -215,6 +215,13 @@ import {
 } from './badge-preferences.js'
 import { createUsageBadge, type BadgeRpcResult } from './usage-badge.js'
 import { createAutoCheckin, createAutoCheckinStore } from './auto-checkin.js'
+import type { BuddyAuth } from './buddy-auth.js'
+import { decorateLoginUrl, fetchAuthState, runBuddyLoginFlow } from './buddy-oauth.js'
+import { credentialExpiresAtMs } from './buddy.js'
+import type { BuddyCredential } from './buddy.js'
+import { CODEBUDDY, productById, type BuddyProduct } from './product.js'
+import { fetchCreditBalance, fetchCheckinStatus, claimDailyCheckin } from './buddy-credits.js'
+import { runBuddyGrowth } from './buddy-growth.js'
 
 /** Channel Pack RPC API 路径 */
 export const CHANNEL_PACK_API_PATH = '/api/channel-pack'
@@ -275,6 +282,15 @@ export function normalizeZcodeLoginProvider(raw: string | undefined): ZcodeLogin
 }
 
 /** 解析 LobsterAI 凭据 JSON；解析失败返回 undefined。 */
+function parseBuddyCredential(raw: string): BuddyCredential | undefined {
+  try {
+    const parsed = JSON.parse(raw) as BuddyCredential
+    return typeof parsed === 'object' && parsed !== null && typeof parsed.access_token === 'string' ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function parseLobsteraiCredential(raw: string): LobsteraiCredential | undefined {
   try {
     const parsed = JSON.parse(raw) as LobsteraiCredential
@@ -769,6 +785,8 @@ export function registerChannelPackRpc(
    * 才不用逐个补占位。
    */
   gemini: GeminiAuth,
+  buddy: BuddyAuth,
+  workbuddy: BuddyAuth,
   /**
    * provider → 适配器实例（可选）。
    *
@@ -782,7 +800,7 @@ export function registerChannelPackRpc(
   ctx.inject(['connection'], (connectionCtx) => {
     registerChannelPackEndpoints(
       connectionCtx as Context, pool, lobsterai,
-      qoder, qoderCn, trae, cline, loomy, raccoon, minimax, zcode, gemini, modelAdapters, config,
+      qoder, qoderCn, trae, cline, loomy, raccoon, minimax, zcode, gemini, buddy, workbuddy, modelAdapters, config,
     )
   })
 }
@@ -892,6 +910,8 @@ function registerChannelPackEndpoints(
   minimax: MinimaxAuth,
   zcode: ZcodeAuth,
   gemini: GeminiAuth,
+  buddy: BuddyAuth,
+  workbuddy: BuddyAuth,
   modelAdapters?: Readonly<Record<string, ModelCatalogSource>>,
   config: ChannelPackRpcConfig = {},
 ): void {
@@ -1302,7 +1322,33 @@ function registerChannelPackEndpoints(
         const id = `${provider}-${shortId()}`
         const suffix = shortId().toUpperCase()
         const refName = `${provider.toUpperCase()}_ACCOUNT_${suffix}`
-if (provider === LOBSTERAI.id) {
+        // CodeBuddy 系（buddy / workbuddy）共用两步登录流程（合并恢复）。
+        const buddyProduct = productById(provider)
+        if (buddyProduct !== undefined) {
+          let state: string
+          let authUrl: string
+          try {
+            const authState = await fetchAuthState(undefined, undefined, buddyProduct)
+            state = authState.state
+            authUrl = decorateLoginUrl(authState.authUrl, buddyProduct)
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error)
+            throw new Error(`无法获取 ${buddyProduct.displayName} 登录地址（Host 网络请求失败）：${reason}`)
+          }
+          const ref = credentialRef(refName)
+          await pool.addAccount({ id, provider: buddyProduct.id, nickname: id, enabled: true, credentialRef: refName, refreshable: false, createdAt: Date.now() })
+          runBuddyLoginFlow({ openBrowser: () => {}, state, product: buddyProduct }).then(async (flow) => {
+            await ctx.credentials.set(ref, flow.access)
+            ;(buddyProduct.id === CODEBUDDY.id ? buddy : workbuddy).scheduleRefresh()
+            const credential = parseBuddyCredential(flow.access)
+            await pool.updateAccount(id, { nickname: credential?.nickname ?? id, expiresAt: credential ? credentialExpiresAtMs(credential) : undefined, refreshable: Boolean(credential?.refresh_token) })
+          }).catch((err: unknown) => {
+            ctx.logger.warn(`[channel-pack] background ${buddyProduct.id} login failed for ${id}: ${err}`)
+            void pool.removeAccount(id).catch(() => {})
+          })
+          return { ok: true, value: { accountId: id, loginUrl: authUrl } }
+        }
+        if (provider === LOBSTERAI.id) {
 
           const started = await lobsterai.startLogin({ refName })
           await pool.addAccount({
@@ -1840,6 +1886,12 @@ if (provider === LOBSTERAI.id) {
           // 调用方是仓库外的脚本/手工 RPC。下面三处历史注释曾把它写成
           // 「账号卡片的刷新按钮」——那是失实的，会把排障的人引到不存在的 UI。
           switch (entry.provider) {
+            case 'buddy':
+              await buddy.refreshAccountCredential(entry.credentialRef, pool, entry.id)
+              break
+            case 'workbuddy':
+              await workbuddy.refreshAccountCredential(entry.credentialRef, pool, entry.id)
+              break
             case LOBSTERAI.id:
               await lobsterai.refreshAccountCredential(entry.credentialRef, pool, entry.id)
               break
@@ -2351,6 +2403,17 @@ if (provider === LOBSTERAI.id) {
       // 各渠道显式分派协议，未知或退役渠道不调用任何默认端点。
       case 'credits.status': {
         const req = payload as RpcCreditsStatusRequest
+        const buddyStatusProduct = productById(req.provider)
+        if (buddyStatusProduct !== undefined) {
+          // CodeBuddy 系（buddy/workbuddy）：workbuddy 国际版无签到端点，fetchCheckinStatus 返回 null。
+          const buddyStatusAccounts = await pool.listAccounts(req.provider)
+          const buddyStatusValue = await collectCreditsStatus(buddyStatusAccounts, buddyStatusProduct, {
+            resolve: (ref) => ctx.credentials.resolve(ref),
+            fetchStatus: (credential, product) => fetchCheckinStatus(credential as BuddyCredential, product as BuddyProduct),
+            warn: (msg) => ctx.logger?.warn?.(msg),
+          })
+          return { ok: true, value: { accounts: buddyStatusValue } satisfies RpcCreditsStatusResponse }
+        }
         if (req.provider === LOBSTERAI.id) {
           // LobsterAI 没有独立的「签到状态」端点：活动状态要经
 
@@ -2425,6 +2488,39 @@ if (provider === LOBSTERAI.id) {
       case 'credits.claimAll': {
         const req = payload as RpcCreditsClaimAllRequest
         const accounts = await pool.listAccounts(req.provider)
+        const buddyClaimProduct = productById(req.provider)
+        if (buddyClaimProduct !== undefined) {
+          // CodeBuddy 系签到：buddy(国内版)有活动→领取；workbuddy(国际版)active:false→precheck 自动判 inactive，不发无谓请求。
+          const buddyClaimValue = await collectClaimResults(accounts, buddyClaimProduct, {
+            resolve: (ref) => ctx.credentials.resolve(ref),
+            fetchStatus: (credential, product) => fetchCheckinStatus(credential as BuddyCredential, product as BuddyProduct),
+            claim: (credential, product) => claimDailyCheckin(credential as BuddyCredential, product as BuddyProduct),
+            warn: (msg) => ctx.logger?.warn?.(msg),
+          })
+          // 额外积分：宠物探险 + 盲盒（仅国内版 buddy；国际版 workbuddy 无这些端点）。
+          // 随每日自动签到（auto-checkin → claimAll）一并跑，结果记日志，不改签到返回契约。
+          if (buddyClaimProduct.id === CODEBUDDY.id) {
+            for (const account of accounts) {
+              try {
+                const growthResolved = await ctx.credentials.resolve(credentialRef(account.credentialRef))
+                if (!growthResolved) continue
+                let growthCredential = JSON.parse(growthResolved.value) as BuddyCredential
+                // 成长端点不经适配器的 401 自动刷新路径：access_token 过期时直调必 403。
+                // 每日自动签到这里主动续期一次（同 refresh RPC 的行为），让签到+成长自愈凭据。
+                try {
+                  await buddy.refreshAccountCredential(account.credentialRef, pool, account.id)
+                  const refreshed = await ctx.credentials.resolve(credentialRef(account.credentialRef))
+                  if (refreshed) growthCredential = JSON.parse(refreshed.value) as BuddyCredential
+                } catch { /* 续期失败沿用旧凭据，由成长模块按 403 如实上报 */ }
+                const growth = await runBuddyGrowth(growthCredential, buddyClaimProduct)
+                ctx.logger?.warn?.('[channel-pack] buddy growth ' + account.nickname + ': ' + growth.messages.join('; ') + ' (积分+' + growth.totalCredit + ')')
+              } catch (error) {
+                ctx.logger?.warn?.('[channel-pack] buddy growth ' + account.id + ' 失败: ' + String(error))
+              }
+            }
+          }
+          return { ok: true, value: buddyClaimValue satisfies RpcCreditsClaimAllResponse }
+        }
         if (isQoderFamily(req.provider)) {
           const { product } = requireQoderFamily(req.provider)
           // Qoder 的领取流程**自带活动列表查询**（loadCampaigns → 逐个 claim），
@@ -2636,6 +2732,16 @@ if (provider === LOBSTERAI.id) {
       case 'credits.balances': {
         const req = payload as RpcCreditsBalancesRequest
         const accounts = await pool.listAccounts(req.provider)
+        const buddyBalanceProduct = productById(req.provider)
+        if (buddyBalanceProduct !== undefined) {
+          // CodeBuddy 系余额：走已移植的 fetchCreditBalance（buddy-credits.ts），按到期窗口分临时/永久。
+          const buddyBalanceValues = await collectCreditBalances(accounts, buddyBalanceProduct, {
+            resolve: (ref) => ctx.credentials.resolve(ref),
+            fetchBalance: (credential, product) => fetchCreditBalance(credential as BuddyCredential, product as BuddyProduct),
+            warn: (msg) => ctx.logger?.warn?.(msg),
+          })
+          return { ok: true, value: { accounts: buddyBalanceValues, windowDays: creditExpiringWindowDays() } satisfies RpcCreditsBalancesResponse }
+        }
         if (req.provider === LOBSTERAI.id) {
           const values = await collectCreditBalances<LobsteraiCredential, typeof LOBSTERAI>(accounts, LOBSTERAI, {
             resolve: (ref) => ctx.credentials.resolve(ref),
@@ -3963,6 +4069,38 @@ if (provider === LOBSTERAI.id) {
         }
         const value: RpcUsageAutoCheckinResponse = { autoCheckin: await autoCheckin.setEnabled(req.enabled) }
         return { ok: true, value }
+      }
+
+      case 'buddy.growth': {
+        // 成长中心额外积分（宠物探险 + 盲盒），仅国内版 buddy。手动触发/测试用；
+        // 每日自动签到已在 credits.claimAll 内顺带跑一遍。
+        const req = payload as { provider?: string }
+        const provider = req.provider === 'workbuddy' ? 'workbuddy' : 'buddy'
+        const product = productById(provider)
+        if (product === undefined || product.id !== CODEBUDDY.id) {
+          return { ok: false, error: { code: 'bad-request', message: '成长中心额外积分仅国内版 buddy 支持' } }
+        }
+        const accounts = await pool.listAccounts(provider)
+        const results: Array<Record<string, unknown>> = []
+        let totalCredit = 0
+        for (const account of accounts) {
+          try {
+            const resolved = await ctx.credentials.resolve(credentialRef(account.credentialRef))
+            if (!resolved) { results.push({ accountId: account.id, nickname: account.nickname, totalCredit: 0, messages: ['凭据未配置'] }); continue }
+            let credential = JSON.parse(resolved.value) as BuddyCredential
+            try {
+              await buddy.refreshAccountCredential(account.credentialRef, pool, account.id)
+              const refreshed = await ctx.credentials.resolve(credentialRef(account.credentialRef))
+              if (refreshed) credential = JSON.parse(refreshed.value) as BuddyCredential
+            } catch { /* 续期失败沿用旧凭据 */ }
+            const growth = await runBuddyGrowth(credential, product)
+            totalCredit += growth.totalCredit
+            results.push({ accountId: account.id, nickname: account.nickname, totalCredit: growth.totalCredit, messages: growth.messages, travel: growth.travel.action, box: growth.box.action })
+          } catch (error) {
+            results.push({ accountId: account.id, nickname: account.nickname, totalCredit: 0, messages: [String(error)] })
+          }
+        }
+        return { ok: true, value: { results, totalCredit } }
       }
 
       default:
