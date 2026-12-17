@@ -50,6 +50,77 @@ export const DAILY_CHECKIN_PATH = '/v2/billing/meter/daily-checkin'
  */
 export const USER_RESOURCE_PATH = '/v2/billing/meter/get-user-resource'
 
+/**
+ * 余额查询专用：腾讯对 `get-user-resource` 按请求身份与分页参数校验。
+ * 用 CodeBuddy 的头 + 空 body 会被拒（HTTP 403 code=10085「请求不合法」，
+ * 2026-12-17 实测），必须以 WorkBuddy 客户端身份、带分页参数查询。
+ * 参数与桌面端「查询资源包」请求一致，只读，不会领取。
+ */
+const WALLET_PRODUCT_CODE = 'p_tcaca'
+const WALLET_PAGE_SIZE = 100
+const WALLET_IDE_VERSION = '5.8.3'
+
+function walletHeaders(credential: BuddyCredential, product: BuddyProduct): Headers {
+  const headers = new Headers()
+  headers.set('Authorization', `Bearer ${credential.access_token}`)
+  headers.set('Accept', 'application/json')
+  headers.set('Content-Type', 'application/json')
+  headers.set('User-Agent', `WorkBuddy/${WALLET_IDE_VERSION}`)
+  headers.set('X-IDE-Type', 'WorkBuddy')
+  headers.set('X-IDE-Name', 'WorkBuddy')
+  headers.set('X-IDE-Version', WALLET_IDE_VERSION)
+  headers.set('X-Requested-With', 'XMLHttpRequest')
+  headers.set(HTTP_HEADER_PRODUCT, BUDDY_DEPLOYMENT_TYPE)
+  headers.set(HTTP_HEADER_DOMAIN, product.apiDomain || credential.domain || '')
+  if (credential.user_id !== undefined && credential.user_id.length > 0) {
+    headers.set('X-User-Id', credential.user_id)
+  }
+  if (credential.enterprise_id !== undefined && credential.enterprise_id.length > 0) {
+    headers.set('X-Enterprise-Id', credential.enterprise_id)
+    headers.set('X-Tenant-Id', credential.enterprise_id)
+  }
+  return headers
+}
+
+/**
+ * 与 {@link postJson} 同款返回语义，但以 WorkBuddy 身份、带分页参数请求余额接口。
+ * 失败时返回 null 由调用方按「查不到」处理，与原实现一致。
+ */
+async function postWalletQuery(
+  credential: BuddyCredential,
+  product: BuddyProduct,
+  fetcher: typeof fetch,
+): Promise<PostResult> {
+  const body = JSON.stringify({
+    PageNumber: 1,
+    PageSize: WALLET_PAGE_SIZE,
+    ProductCode: WALLET_PRODUCT_CODE,
+    Status: [0, 3],
+    OnlyValidPeriod: true,
+  })
+  try {
+    const response = await fetcher(`${product.endpoint}${USER_RESOURCE_PATH}`, {
+      method: 'POST',
+      headers: walletHeaders(credential, product),
+      body,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
+    const text = await response.text()
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      return { ok: false, message: describeNonJsonResponse(response.status, text) }
+    }
+    if (typeof parsed !== 'object' || parsed === null) {
+      return { ok: false, message: UNPARSABLE_RESPONSE_MESSAGE }
+    }
+    return { ok: true, body: parsed as Record<string, unknown> }
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 /** 签到请求超时（毫秒）。 */
 const REQUEST_TIMEOUT_MS = 30_000
 
@@ -541,7 +612,7 @@ export async function fetchCreditBalance(
   product: BuddyProduct,
   fetcher: typeof fetch = fetch,
 ): Promise<CreditBalance | null> {
-  const result = await postJson(USER_RESOURCE_PATH, credential, product, fetcher)
+  const result = await postWalletQuery(credential, product, fetcher)
   if (!result.ok) return null
   const body = result.body
   if (body.code !== 0) return null

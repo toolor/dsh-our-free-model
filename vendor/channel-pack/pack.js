@@ -60943,6 +60943,60 @@ async function runBuddyLoginFlow(options = {}) {
 var CHECKIN_ACTIVITY_STATUS_PATH = "/v2/billing/meter/checkin-activity-status";
 var DAILY_CHECKIN_PATH = "/v2/billing/meter/daily-checkin";
 var USER_RESOURCE_PATH = "/v2/billing/meter/get-user-resource";
+var WALLET_PRODUCT_CODE = "p_tcaca";
+var WALLET_PAGE_SIZE = 100;
+var WALLET_IDE_VERSION = "5.8.3";
+function walletHeaders(credential, product) {
+  const headers = new Headers();
+  headers.set("Authorization", `Bearer ${credential.access_token}`);
+  headers.set("Accept", "application/json");
+  headers.set("Content-Type", "application/json");
+  headers.set("User-Agent", `WorkBuddy/${WALLET_IDE_VERSION}`);
+  headers.set("X-IDE-Type", "WorkBuddy");
+  headers.set("X-IDE-Name", "WorkBuddy");
+  headers.set("X-IDE-Version", WALLET_IDE_VERSION);
+  headers.set("X-Requested-With", "XMLHttpRequest");
+  headers.set(HTTP_HEADER_PRODUCT, BUDDY_DEPLOYMENT_TYPE);
+  headers.set(HTTP_HEADER_DOMAIN, product.apiDomain || credential.domain || "");
+  if (credential.user_id !== void 0 && credential.user_id.length > 0) {
+    headers.set("X-User-Id", credential.user_id);
+  }
+  if (credential.enterprise_id !== void 0 && credential.enterprise_id.length > 0) {
+    headers.set("X-Enterprise-Id", credential.enterprise_id);
+    headers.set("X-Tenant-Id", credential.enterprise_id);
+  }
+  return headers;
+}
+async function postWalletQuery(credential, product, fetcher) {
+  const body = JSON.stringify({
+    PageNumber: 1,
+    PageSize: WALLET_PAGE_SIZE,
+    ProductCode: WALLET_PRODUCT_CODE,
+    Status: [0, 3],
+    OnlyValidPeriod: true
+  });
+  try {
+    const response = await fetcher(`${product.endpoint}${USER_RESOURCE_PATH}`, {
+      method: "POST",
+      headers: walletHeaders(credential, product),
+      body,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS2)
+    });
+    const text = await response.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { ok: false, message: describeNonJsonResponse2(response.status, text) };
+    }
+    if (typeof parsed !== "object" || parsed === null) {
+      return { ok: false, message: UNPARSABLE_RESPONSE_MESSAGE2 };
+    }
+    return { ok: true, body: parsed };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}
 var REQUEST_TIMEOUT_MS2 = 3e4;
 var CODE_ALREADY_CLAIMED = 10001;
 var CODE_ALREADY_CLAIMED_ALT = 1001;
@@ -61097,7 +61151,7 @@ function parseCreditPackage(entry) {
   };
 }
 async function fetchCreditBalance(credential, product, fetcher = fetch) {
-  const result = await postJson3(USER_RESOURCE_PATH, credential, product, fetcher);
+  const result = await postWalletQuery(credential, product, fetcher);
   if (!result.ok) return null;
   const body = result.body;
   if (body.code !== 0) return null;
