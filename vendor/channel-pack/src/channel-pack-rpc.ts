@@ -2305,6 +2305,20 @@ function registerChannelPackEndpoints(
             skipped: result.skipped,
             earned: result.earned,
             total: result.total,
+            // ⚠️ 2026-12-17 新增：领取后**回读确认**的结论。
+            // `claimed` 现在只含**回读证实**的项；`pending` / `unconfirmed`
+            // 的项**不在** `claimed` 里，前端须据 `verification` 如实展示。
+            verification: result.verification,
+            items: result.items.map((item) => ({
+              key: item.key,
+              title: LOOMY_TASK_TITLES[item.key] ?? item.key,
+              points: item.points,
+              status: item.status,
+              error: item.error,
+            })),
+            readbackOk: result.readbackOk,
+            serverEarnedDelta: result.serverEarnedDelta,
+            serverEarnedChecked: result.serverEarnedChecked,
           } satisfies RpcOnboardingClaimResponse,
         }
       }

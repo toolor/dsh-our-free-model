@@ -738,6 +738,32 @@ export interface RpcOnboardingClaimResponse {
   /** 领取后本地现算的累计已领。 */
   earned: number
   total: number
+  /**
+   * 整体确认结论（**2026-12-17 新增**，领取后回读判定）。
+   *
+   * - `confirmed`：状态翻转 **且** 服务端积分增量匹配，全部到账；
+   * - `partial`：部分到账，部分仍 pending；
+   * - `pending`：全部未落地（上报已受理但回读无变化）；
+   * - `unconfirmed`：**回读失败**或积分增量不足 —— 此时 `claimed` 可能为空，
+   *   UI **必须**如实显示「未确认」，不可谎报已领；
+   * - `already_done`：全部此前已完成。
+   */
+  verification?: confirmed | partial | pending | unconfirmed | already_done
+  /** 逐项结论（含未确认项，供 UI 如实展示）。 */
+  items?: {
+    key: string
+    title: string
+    points: number
+    status: confirmed | already_done | pending | unconfirmed
+    /** 说明（失败原因 / 增量不足的描述）。 */
+    error?: string
+  }[]
+  /** 回读是否成功（false = 回读请求失败，整批未确认）。 */
+  readbackOk?: boolean
+  /** 服务端自报 earned 的增量（**真正的到账凭证**；undefined = 服务端未返回该字段）。 */
+  serverEarnedDelta?: number
+  /** 是否做了完整的双条件校验（状态翻转 + 服务端积分增量）。 */
+  serverEarnedChecked?: boolean
 }
 
 /**
