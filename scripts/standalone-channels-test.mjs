@@ -233,8 +233,11 @@ try {
   service = await startStandalone({ dataDir, port: 0, refresh: false, logger: { warn: message => warnings.push(message), info() {} } })
   await service.ready
   key = JSON.parse(fs.readFileSync(service.keyFile)).forwardKey
-  await check('十个真实渠道注册，独立目录、统一模型目录和机读能力可用', async () => {
-    assert.equal(service.channels.providers.length, 12)
+  await check('十三个真实渠道注册，独立目录、统一模型目录和机读能力可用', async () => {
+    assert.equal(service.channels.providers.length, 13)
+    assert.ok(service.channels.providers.includes('minimaxintl'))
+    assert.ok(service.channels.providers.includes('buddy'))
+    assert.ok(service.channels.providers.includes('workbuddy'))
     assert.equal(service.channels.providers.includes('opencode'), false)
     assert.equal((await rpc('account.list', { provider: 'cline' })).accounts.length, 1)
     const { value } = await api('/v1/models')

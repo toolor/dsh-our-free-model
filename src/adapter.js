@@ -186,11 +186,11 @@ export const ROUTE_REGION = 'our-free-model-region'
 // Only the currently maintained account providers may cross this bridge. In
 // particular, a third-party registration must not revive removed channels.
 export const ACCOUNT_CHANNEL_PROVIDERS = Object.freeze([
-  'lobsterai', 'qoder', 'qodercn', 'trae', 'cline', 'loomy', 'raccoon', 'minimax', 'zcode', 'gemini',
+  'lobsterai', 'qoder', 'qodercn', 'trae', 'cline', 'loomy', 'raccoon', 'minimax', 'minimaxintl', 'zcode', 'gemini',
   // 本 fork 保留的腾讯 CodeBuddy 系渠道（上游 2026-10-25 剔除）
   'buddy', 'workbuddy',
 ])
-const RENEWABLE_ACCOUNT_PROVIDERS = new Set(['lobsterai', 'qoder', 'qodercn', 'trae', 'minimax', 'gemini'])
+const RENEWABLE_ACCOUNT_PROVIDERS = new Set(['lobsterai', 'qoder', 'qodercn', 'trae', 'minimax', 'minimaxintl', 'gemini'])
 
 export function accountChannelAuthState(accounts = []) {
   const publicAccounts = accounts.filter(account => typeof account?.id === 'string' && typeof account.provider === 'string').map(account => ({
